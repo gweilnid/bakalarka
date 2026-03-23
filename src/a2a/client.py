@@ -1,7 +1,17 @@
 import json
+import os
 import uuid
 import httpx
 from src.models import ResearchResult, Source
+
+try:
+    if os.environ.get("LANGFUSE_SECRET_KEY"):
+        from langfuse import Langfuse
+        _LANGFUSE_AVAILABLE = True
+    else:
+        _LANGFUSE_AVAILABLE = False
+except ImportError:
+    _LANGFUSE_AVAILABLE = False
 
 
 class A2AClient:
@@ -26,6 +36,14 @@ class A2AClient:
                 await asyncio.sleep(wait)
 
     async def research(self, question: str) -> ResearchResult:
+        span = None
+        if _LANGFUSE_AVAILABLE:
+            try:
+                langfuse = Langfuse()
+                span = langfuse.span(name="a2a_researcher_call", input={"question": question})
+            except Exception:
+                span = None
+
         payload = {
             "jsonrpc": "2.0",
             "id": str(uuid.uuid4()),
@@ -39,13 +57,29 @@ class A2AClient:
             },
         }
 
-        response = await self._send_request(payload)
-        result = response["result"]
-        artifact_text = result["artifacts"][0]["parts"][0]["text"]
-        data = json.loads(artifact_text)
+        try:
+            response = await self._send_request(payload)
+            result = response["result"]
+            artifact_text = result["artifacts"][0]["parts"][0]["text"]
+            data = json.loads(artifact_text)
 
-        return ResearchResult(
-            question=question,
-            answer=data["answer"],
-            sources=[Source(**s) for s in data.get("sources", [])],
-        )
+            research_result = ResearchResult(
+                question=question,
+                answer=data["answer"],
+                sources=[Source(**s) for s in data.get("sources", [])],
+            )
+
+            if span is not None:
+                try:
+                    span.end(output={"answer": research_result.answer, "source_count": len(research_result.sources)})
+                except Exception:
+                    pass
+
+            return research_result
+        except Exception as e:
+            if span is not None:
+                try:
+                    span.end(status_message=str(e), level="ERROR")
+                except Exception:
+                    pass
+            raise

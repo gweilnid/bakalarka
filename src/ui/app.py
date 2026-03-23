@@ -1,6 +1,16 @@
+import os
 import chainlit as cl
 from src.multi_agent.graph import build_graph
 from src.multi_agent.state import default_state
+
+try:
+    if os.environ.get("LANGFUSE_SECRET_KEY"):
+        from langfuse.langchain import CallbackHandler as LangfuseCallbackHandler
+        _LANGFUSE_AVAILABLE = True
+    else:
+        _LANGFUSE_AVAILABLE = False
+except ImportError:
+    _LANGFUSE_AVAILABLE = False
 
 
 graph = build_graph()
@@ -18,11 +28,19 @@ async def on_message(message: cl.Message):
     topic = message.content
     state = default_state(topic)
 
+    config = {}
+    if _LANGFUSE_AVAILABLE:
+        langfuse_handler = LangfuseCallbackHandler(
+            trace_name="research-assistant",
+            metadata={"topic": topic},
+        )
+        config = {"callbacks": [langfuse_handler]}
+
     status_msg = cl.Message(content="")
     await status_msg.send()
 
     final_report = ""
-    async for event in graph.astream(state, stream_mode="updates"):
+    async for event in graph.astream(state, config=config, stream_mode="updates"):
         node_name = list(event.keys())[0] if event else ""
         node_data = event.get(node_name, {})
 
